@@ -47,7 +47,7 @@ def test_resolves_default_model():
 def test_switching_provider_drops_other_providers_pinned_model():
     cfg = Config(provider="anthropic", model="claude-sonnet-4-6")
     cli._apply_overrides(parse(["--provider", "gemini"]), cfg)
-    assert cfg.model == "gemini-3.5-flash"
+    assert cfg.model == "gemini-3.8-flash"
 
 
 def test_pinned_model_kept_when_provider_matches():
@@ -184,6 +184,24 @@ def test_run_agent_model_404_shows_problem(monkeypatch):
     assert cli._run_agent(MagicMock(), Config(provider="gemini", model="x"),
                           console, "x") == cli.ERROR_EXIT_CODE
     console.problem.assert_called_once()
+    assert "has no model" in console.problem.call_args[0][0]
+
+
+def test_run_agent_unsupported_role_is_not_missing_model(monkeypatch):
+    detail = (
+        "Role 'tool' is not supported. Please use a valid role: "
+        "SYSTEM, USER, MODEL"
+    )
+    def boom(a, g):
+        raise ProviderError(detail)
+    monkeypatch.setattr(cli, "_dispatch", boom)
+    console = MagicMock(spec=Console)
+    assert cli._run_agent(MagicMock(), Config(provider="gemini",
+                          model="gemini-3.5-flash"), console, "x") \
+        == cli.ERROR_EXIT_CODE
+    title, _hints, shown = console.problem.call_args[0]
+    assert "has no model" not in title
+    assert shown == detail
 
 
 def test_cmd_run_renders_command_error(monkeypatch):
@@ -242,7 +260,7 @@ def test_use_sets_default(isolated):
     saved = config_mod.load_config()
     assert saved.provider == "gemini"
     assert saved.model == ""
-    assert saved.resolved_model == "gemini-3.5-flash"
+    assert saved.resolved_model == "gemini-3.8-flash"
     console.success.assert_called_once()
 
 

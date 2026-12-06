@@ -107,7 +107,7 @@ and `claude`, `gpt`, `google`, and `command` work as aliases.
 |----------|---------------|---------|-------|
 | `anthropic` | `claude-sonnet-4-6` | `ANTHROPIC_API_KEY` | Default. Also reads an `ant auth login` profile. |
 | `openai` | `gpt-5.4` | `OPENAI_API_KEY` | Set `base_url` for Groq or OpenRouter (both speak the OpenAI API). Drop to `gpt-5.4-mini` to go cheaper. |
-| `gemini` | `gemini-3.5-flash` | `GEMINI_API_KEY` | Generous free tier, good for everyday use. |
+| `gemini` | `gemini-3.8-flash` | `GEMINI_API_KEY` | Stable Flash model with function-calling support. |
 | `cohere` | `command-a-03-2025` | `COHERE_API_KEY` | Cohere's flagship Command model. Also reachable via the `command` alias; drop to `command-r-plus` to go cheaper. |
 
 A note on billing. An Anthropic Pro or Max subscription and an API key are

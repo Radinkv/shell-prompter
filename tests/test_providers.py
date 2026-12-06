@@ -281,6 +281,8 @@ def _fake_genai_types():
         Part=_FakePart,
         FunctionCall=lambda name=None, args=None, id=None: _ns(
             name=name, args=args, id=id),
+        FunctionResponse=lambda name=None, response=None, id=None, parts=None: _ns(
+            name=name, response=response, id=id, parts=parts),
         Tool=lambda function_declarations=None: _ns(
             function_declarations=function_declarations),
         FunctionDeclaration=lambda name=None, description=None, parameters=None: _ns(
@@ -393,8 +395,10 @@ def test_gemini_to_contents():
     assert contents[0].parts[0].text == "hi"
     assert contents[1].role == "model"
     assert contents[1].parts[0].function_call.name == "run_command"
-    assert contents[2].role == "tool"
+    assert contents[1].parts[0].function_call.id == "c1"
+    assert contents[2].role == "user"
     assert contents[2].parts[0].function_response.response == {"result": "out"}
+    assert contents[2].parts[0].function_response.id == "c1"
 
 
 def test_gemini_complete_round_trip():

@@ -6,6 +6,7 @@ response, feeding text and function calls into the collector.
 
 Gemini matches tool calls by function name (and an optional id) rather than an
 opaque id like the other providers, so the round-trip uses the shared TOOL_NAME.
+Function responses go back as role=user parts: Gemini rejects role=tool.
 This adapter is written against the documented google-genai surface. Verify the
 function-call round-trip with a live smoke test.
 
@@ -48,7 +49,6 @@ from .base import (
 
 _ROLE_USER = "user"
 _ROLE_MODEL = "model"
-_ROLE_TOOL = "tool"
 _RESPONSE_KEY = "result"
 _GEMINI_OBJECT = "OBJECT"
 _GEMINI_STRING = "STRING"
@@ -219,7 +219,7 @@ class GeminiProvider(ModelProvider):
                     role=_ROLE_MODEL, parts=self._assistant_parts(item)))
             elif isinstance(item, ToolResultsMessage):
                 contents.append(types.Content(
-                    role=_ROLE_TOOL, parts=self._result_parts(item)))
+                    role=_ROLE_USER, parts=self._result_parts(item)))
         return contents
 
     def _assistant_parts(self, item: AssistantMessage) -> list:
@@ -231,6 +231,7 @@ class GeminiProvider(ModelProvider):
             parts.append(types.Part(
                 function_call=types.FunctionCall(
                     name=TOOL_NAME,
+                    id=call.call_id,
                     args={
                         PARAM_COMMAND: call.command,
                         PARAM_EXPLANATION: call.explanation,
@@ -244,9 +245,12 @@ class GeminiProvider(ModelProvider):
     def _result_parts(self, item: ToolResultsMessage) -> list:
         types = self._types
         return [
-            types.Part.from_function_response(
-                name=TOOL_NAME,
-                response={_RESPONSE_KEY: result.content},
+            types.Part(
+                function_response=types.FunctionResponse(
+                    name=TOOL_NAME,
+                    id=result.call_id,
+                    response={_RESPONSE_KEY: result.content},
+                ),
             )
             for result in item.results
         ]

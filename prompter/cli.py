@@ -123,7 +123,7 @@ _TITLE_NO_MODEL = '{provider} has no model "{model}"'
 _CMD_USE_MODEL = "prompter use {provider} <model>"
 _TITLE_PROVIDER_FAILED = "{provider} request failed"
 _MODEL_ERROR_MARKERS = (
-    "not found", "does not exist", "is not supported", "no model",
+    "not found", "does not exist", "no model",
     "invalid model", "not a valid model",
 )
 

@@ -80,7 +80,7 @@ DEFAULT_PROVIDER = PROVIDER_ANTHROPIC
 DEFAULT_MODELS = {
     PROVIDER_ANTHROPIC: "claude-sonnet-4-6",
     PROVIDER_OPENAI: "gpt-5.4",
-    PROVIDER_GEMINI: "gemini-3.5-flash",
+    PROVIDER_GEMINI: "gemini-3.8-flash",
     PROVIDER_COHERE: "command-a-03-2025",
 }
 DEFAULT_API_KEY_ENVS = {
