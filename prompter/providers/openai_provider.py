@@ -1,12 +1,11 @@
 """OpenAI (and OpenAI-compatible) provider adapter.
 
-Uses the Chat Completions API with function tools and streaming. Because Groq
-and OpenRouter implement the same API, pointing ``base_url`` at them reuses this
-adapter unchanged.
+Uses Chat Completions for OpenAI-compatible endpoints and the Responses API for
+GPT-6 Luna function calling.
 
 Supplies the template method's two steps. build_request renders neutral history
-into Chat Completions messages. run_stream accumulates streamed text and
-tool-call deltas into the collector.
+into the selected API's input format. run_stream streams text and tool calls
+into the collector.
 
 Prompt caching needs no code here: OpenAI caches identical prompt prefixes over
 1024 tokens automatically, and our stable system prefix is sent unchanged each
@@ -47,6 +46,8 @@ _ROLE_USER = "user"
 _ROLE_ASSISTANT = "assistant"
 _ROLE_TOOL = "tool"
 _FUNCTION_TYPE = "function"
+_FUNCTION_CALL_TYPE = "function_call"
+_FUNCTION_CALL_OUTPUT_TYPE = "function_call_output"
 
 _TOOL_KEY_TYPE = "type"
 _TOOL_KEY_FUNCTION = "function"
@@ -60,27 +61,45 @@ _FIELD_TOOL_CALL_ID = "tool_call_id"
 _FIELD_TOOL_CALLS = "tool_calls"
 _FIELD_ID = "id"
 _FIELD_ARGUMENTS = "arguments"
+_FIELD_CALL_ID = "call_id"
+_FIELD_OUTPUT = "output"
+_FIELD_TYPE = "type"
 _ATTR_FUNCTION = "function"
 _RESP_CHOICES = "choices"
 
 _SLOT_ID = "id"
 _SLOT_ARGS = "args"
+_SLOT_CALL_ID = "call_id"
+_SLOT_NAME = "name"
 
 _REQ_MODEL = "model"
 _REQ_MESSAGES = "messages"
+_REQ_INPUT = "input"
 _REQ_STREAM = "stream"
 _REQ_STREAM_OPTIONS = "stream_options"
 _REQ_TOOLS = "tools"
-_REQ_REASONING_EFFORT = "reasoning_effort"
 _INCLUDE_USAGE = {"include_usage": True}
 _MODEL_GPT_6_LUNA = "gpt-6-luna"
-_REASONING_EFFORT_NONE = "none"
+_EVENT_TEXT_DELTA = "response.output_text.delta"
+_EVENT_REFUSAL_DELTA = "response.refusal.delta"
+_EVENT_OUTPUT_ITEM_ADDED = "response.output_item.added"
+_EVENT_OUTPUT_ITEM_DONE = "response.output_item.done"
+_EVENT_ARGUMENTS_DELTA = "response.function_call_arguments.delta"
+_EVENT_ARGUMENTS_DONE = "response.function_call_arguments.done"
+_EVENT_COMPLETED = "response.completed"
+_EVENT_FAILED = "response.failed"
+_EVENT_ERROR = "error"
 
 _ATTR_USAGE = "usage"
 _ATTR_PROMPT_TOKENS = "prompt_tokens"
 _ATTR_COMPLETION_TOKENS = "completion_tokens"
 _ATTR_PROMPT_DETAILS = "prompt_tokens_details"
 _ATTR_CACHED_TOKENS = "cached_tokens"
+_ATTR_INPUT_TOKENS = "input_tokens"
+_ATTR_OUTPUT_TOKENS = "output_tokens"
+_ATTR_INPUT_TOKEN_DETAILS = "input_tokens_details"
+_ATTR_MESSAGE = "message"
+_ATTR_ERROR = "error"
 
 _MODULE_OPENAI = "openai"
 _KW_API_KEY = "api_key"
@@ -93,6 +112,12 @@ _FUNCTION_TOOL = {
         _TOOL_KEY_DESCRIPTION: TOOL_DESCRIPTION,
         _TOOL_KEY_PARAMETERS: RUN_COMMAND_PARAMETERS,
     },
+}
+_RESPONSE_FUNCTION_TOOL = {
+    _FIELD_TYPE: _FUNCTION_TYPE,
+    _TOOL_KEY_NAME: TOOL_NAME,
+    _TOOL_KEY_DESCRIPTION: TOOL_DESCRIPTION,
+    _TOOL_KEY_PARAMETERS: RUN_COMMAND_PARAMETERS,
 }
 
 _CLIENT_INIT_ERROR = "Could not initialize the OpenAI client: {error}"
@@ -114,6 +139,42 @@ def _to_messages(system_texts: list[str], history: list[HistoryItem]) -> list[di
                     _FIELD_CONTENT: result.content,
                 })
     return messages
+
+
+def _to_responses_input(system_texts: list[str],
+                        history: list[HistoryItem]) -> list[dict]:
+    items = [{
+        _FIELD_ROLE: _ROLE_SYSTEM,
+        _FIELD_CONTENT: SYSTEM_TEXT_SEPARATOR.join(system_texts),
+    }]
+    for item in history:
+        if isinstance(item, UserMessage):
+            items.append({_FIELD_ROLE: _ROLE_USER, _FIELD_CONTENT: item.text})
+        elif isinstance(item, AssistantMessage):
+            if item.text:
+                items.append({
+                    _FIELD_ROLE: _ROLE_ASSISTANT,
+                    _FIELD_CONTENT: item.text,
+                })
+            for call in item.tool_calls:
+                items.append({
+                    _FIELD_TYPE: _FUNCTION_CALL_TYPE,
+                    _FIELD_CALL_ID: call.call_id,
+                    _TOOL_KEY_NAME: TOOL_NAME,
+                    _FIELD_ARGUMENTS: json.dumps({
+                        PARAM_COMMAND: call.command,
+                        PARAM_EXPLANATION: call.explanation,
+                        PARAM_INTERACTIVE: call.interactive,
+                    }),
+                })
+        elif isinstance(item, ToolResultsMessage):
+            for result in item.results:
+                items.append({
+                    _FIELD_TYPE: _FUNCTION_CALL_OUTPUT_TYPE,
+                    _FIELD_CALL_ID: result.call_id,
+                    _FIELD_OUTPUT: result.content,
+                })
+    return items
 
 
 def _assistant_message(item: AssistantMessage) -> dict:
@@ -146,6 +207,16 @@ def _usage_from(usage) -> Usage:
     )
 
 
+def _usage_from_response(usage) -> Usage:
+    details = getattr(usage, _ATTR_INPUT_TOKEN_DETAILS, None)
+    cached = getattr(details, _ATTR_CACHED_TOKENS, 0) or 0 if details else 0
+    return Usage(
+        input_tokens=getattr(usage, _ATTR_INPUT_TOKENS, 0) or 0,
+        output_tokens=getattr(usage, _ATTR_OUTPUT_TOKENS, 0) or 0,
+        cached_tokens=cached,
+    )
+
+
 def _parse_args(raw: str) -> dict:
     try:
         return json.loads(raw) if raw else {}
@@ -174,19 +245,31 @@ class OpenAIProvider(ModelProvider):
         self.transient_errors = (sdk.APITimeoutError, sdk.APIConnectionError)
 
     def build_request(self, history, system_texts, disable_tools) -> dict:
+        if self.model == _MODEL_GPT_6_LUNA:
+            request = {
+                _REQ_MODEL: self.model,
+                _REQ_INPUT: _to_responses_input(system_texts, history),
+                _REQ_STREAM: True,
+            }
+            if not disable_tools:
+                request[_REQ_TOOLS] = [_RESPONSE_FUNCTION_TOOL]
+            return request
+
         request = {
             _REQ_MODEL: self.model,
             _REQ_MESSAGES: _to_messages(system_texts, history),
             _REQ_STREAM: True,
             _REQ_STREAM_OPTIONS: _INCLUDE_USAGE,
         }
-        if self.model == _MODEL_GPT_6_LUNA:
-            request[_REQ_REASONING_EFFORT] = _REASONING_EFFORT_NONE
         if not disable_tools:
             request[_REQ_TOOLS] = [_FUNCTION_TOOL]
         return request
 
     def run_stream(self, request, collector: TurnCollector) -> None:
+        if self.model == _MODEL_GPT_6_LUNA:
+            self._run_responses_stream(request, collector)
+            return
+
         accumulated: dict[int, dict] = {}
         for chunk in self._client.chat.completions.create(**request):
             usage = getattr(chunk, _ATTR_USAGE, None)
@@ -200,6 +283,65 @@ class OpenAIProvider(ModelProvider):
             _accumulate_tool_deltas(delta, accumulated)
         for index, slot in accumulated.items():
             call_id = slot[_SLOT_ID] or fallback_call_id(index)
+            collector.add_tool_call(call_id, _parse_args(slot[_SLOT_ARGS]))
+
+    def _run_responses_stream(self, request, collector: TurnCollector) -> None:
+        accumulated: dict[str, dict] = {}
+        for event in self._client.responses.create(**request):
+            event_type = getattr(event, _FIELD_TYPE, EMPTY)
+            if event_type in {_EVENT_TEXT_DELTA, _EVENT_REFUSAL_DELTA}:
+                collector.add_text(getattr(event, "delta", None))
+            elif event_type in {_EVENT_OUTPUT_ITEM_ADDED, _EVENT_OUTPUT_ITEM_DONE}:
+                item = getattr(event, "item", None)
+                if getattr(item, _FIELD_TYPE, None) != _FUNCTION_CALL_TYPE:
+                    continue
+                item_id = getattr(item, _FIELD_ID, EMPTY) or EMPTY
+                slot = accumulated.setdefault(item_id, {
+                    _SLOT_CALL_ID: EMPTY,
+                    _SLOT_NAME: TOOL_NAME,
+                    _SLOT_ARGS: EMPTY,
+                })
+                slot[_SLOT_CALL_ID] = (
+                    getattr(item, _FIELD_CALL_ID, None)
+                    or slot[_SLOT_CALL_ID]
+                )
+                slot[_SLOT_NAME] = getattr(item, _TOOL_KEY_NAME, TOOL_NAME)
+                slot[_SLOT_ARGS] = (
+                    getattr(item, _FIELD_ARGUMENTS, None)
+                    or slot[_SLOT_ARGS]
+                )
+            elif event_type in {_EVENT_ARGUMENTS_DELTA, _EVENT_ARGUMENTS_DONE}:
+                item_id = getattr(event, "item_id", EMPTY) or EMPTY
+                slot = accumulated.setdefault(item_id, {
+                    _SLOT_CALL_ID: EMPTY,
+                    _SLOT_NAME: TOOL_NAME,
+                    _SLOT_ARGS: EMPTY,
+                })
+                arguments = getattr(event, _FIELD_ARGUMENTS, None)
+                if arguments is not None:
+                    slot[_SLOT_ARGS] = arguments
+                elif event_type == _EVENT_ARGUMENTS_DELTA:
+                    slot[_SLOT_ARGS] += getattr(event, "delta", EMPTY)
+            elif event_type == _EVENT_COMPLETED:
+                response = getattr(event, "response", None)
+                usage = getattr(response, _ATTR_USAGE, None)
+                if usage is not None:
+                    collector.set_usage(_usage_from_response(usage))
+            elif event_type in {_EVENT_FAILED, _EVENT_ERROR}:
+                error = getattr(event, _ATTR_ERROR, None)
+                response = getattr(event, "response", None)
+                response_error = getattr(response, _ATTR_ERROR, None)
+                message = getattr(error, _ATTR_MESSAGE, None) or getattr(
+                    response_error, _ATTR_MESSAGE, None) or getattr(
+                    event, _ATTR_MESSAGE, None) or "OpenAI response stream failed"
+                raise ProviderError(str(message))
+
+        for index, slot in enumerate(accumulated.values()):
+            if slot[_SLOT_NAME] != TOOL_NAME:
+                raise ProviderError(
+                    f"OpenAI requested unsupported function '{slot[_SLOT_NAME]}'."
+                )
+            call_id = slot[_SLOT_CALL_ID] or fallback_call_id(index)
             collector.add_tool_call(call_id, _parse_args(slot[_SLOT_ARGS]))
 
 

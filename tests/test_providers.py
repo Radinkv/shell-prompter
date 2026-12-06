@@ -208,6 +208,17 @@ class _OpenAIClient:
         return iter(self._chunks)
 
 
+class _OpenAIResponsesClient:
+    def __init__(self, events):
+        self._events = events
+        self.last_params = None
+        self.responses = _ns(create=self._create)
+
+    def _create(self, **params):
+        self.last_params = params
+        return iter(self._events)
+
+
 def _openai_chunk(content=None, tool_calls=None):
     return _ns(choices=[_ns(delta=_ns(content=content, tool_calls=tool_calls))])
 
@@ -257,16 +268,73 @@ def test_openai_disable_tools_omits_tools():
     assert "tools" not in client.last_params
 
 
-def test_openai_gpt_6_luna_sets_reasoning_effort_for_function_calling():
+def test_openai_responses_input_round_trip():
+    history = [
+        UserMessage("hi"),
+        AssistantMessage("", [ToolInvocation("c1", "ls", "list", False)]),
+        ToolResultsMessage([ToolResult("c1", "out", False)]),
+    ]
+    items = op._to_responses_input(["sysA", "sysB"], history)
+    assert items == [
+        {"role": "system", "content": "sysA\n\nsysB"},
+        {"role": "user", "content": "hi"},
+        {
+            "type": "function_call",
+            "call_id": "c1",
+            "name": "run_command",
+            "arguments": (
+                '{"command": "ls", "explanation": "list", "interactive": false}'
+            ),
+        },
+        {"type": "function_call_output", "call_id": "c1", "output": "out"},
+    ]
+
+
+def test_openai_gpt_6_luna_uses_responses_api_for_tools_and_streaming():
+    events = [
+        _ns(type="response.output_text.delta", delta="Running command."),
+        _ns(type="response.output_item.added", item=_ns(
+            type="function_call", id="fc_1", call_id="call_1",
+            name="run_command", arguments="")),
+        _ns(type="response.function_call_arguments.delta", item_id="fc_1",
+            delta='{"command":"ls","explanation":"list","interactive":false}'),
+        _ns(type="response.function_call_arguments.done", item_id="fc_1",
+            arguments='{"command":"ls","explanation":"list","interactive":false}'),
+        _ns(type="response.completed", response=_ns(
+            usage=_ns(input_tokens=20, output_tokens=8,
+                      input_tokens_details=_ns(cached_tokens=6)))),
+    ]
+    client = _OpenAIResponsesClient(events)
+    provider = op.OpenAIProvider(_FakeOpenAIErrors, client, "gpt-6-luna")
+    streamed = []
+    turn = provider.complete([UserMessage("go")], ["sys"], False, streamed.append)
+
+    assert client.last_params["model"] == "gpt-6-luna"
+    assert client.last_params["stream"] is True
+    assert "input" in client.last_params and "messages" not in client.last_params
+    assert client.last_params["tools"][0]["type"] == "function"
+    assert "reasoning_effort" not in client.last_params
+    assert streamed == ["Running command."]
+    assert turn.text == "Running command."
+    assert len(turn.tool_calls) == 1
+    assert turn.tool_calls[0].call_id == "call_1"
+    assert turn.tool_calls[0].command == "ls"
+    assert turn.usage.input_tokens == 20
+    assert turn.usage.output_tokens == 8
+    assert turn.usage.cached_tokens == 6
+
+
+def test_openai_gpt_6_luna_disable_tools_omits_response_tools():
     request = op.OpenAIProvider(
-        _FakeOpenAIErrors, None, "gpt-6-luna").build_request([], [], False)
-    assert request["reasoning_effort"] == "none"
+        _FakeOpenAIErrors, None, "gpt-6-luna").build_request([], [], True)
+    assert "tools" not in request
 
 
-def test_openai_other_models_keep_default_reasoning_effort():
+def test_openai_other_models_keep_chat_completions_path():
     request = op.OpenAIProvider(
         _FakeOpenAIErrors, None, "gpt-5.4").build_request([], [], False)
-    assert "reasoning_effort" not in request
+    assert "messages" in request
+    assert "input" not in request
 
 
 def test_openai_parse_args_bad_json():
