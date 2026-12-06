@@ -71,7 +71,10 @@ _REQ_MESSAGES = "messages"
 _REQ_STREAM = "stream"
 _REQ_STREAM_OPTIONS = "stream_options"
 _REQ_TOOLS = "tools"
+_REQ_REASONING_EFFORT = "reasoning_effort"
 _INCLUDE_USAGE = {"include_usage": True}
+_MODEL_GPT_6_LUNA = "gpt-6-luna"
+_REASONING_EFFORT_NONE = "none"
 
 _ATTR_USAGE = "usage"
 _ATTR_PROMPT_TOKENS = "prompt_tokens"
@@ -177,6 +180,8 @@ class OpenAIProvider(ModelProvider):
             _REQ_STREAM: True,
             _REQ_STREAM_OPTIONS: _INCLUDE_USAGE,
         }
+        if self.model == _MODEL_GPT_6_LUNA:
+            request[_REQ_REASONING_EFFORT] = _REASONING_EFFORT_NONE
         if not disable_tools:
             request[_REQ_TOOLS] = [_FUNCTION_TOOL]
         return request

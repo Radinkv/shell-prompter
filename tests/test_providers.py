@@ -257,6 +257,18 @@ def test_openai_disable_tools_omits_tools():
     assert "tools" not in client.last_params
 
 
+def test_openai_gpt_6_luna_sets_reasoning_effort_for_function_calling():
+    request = op.OpenAIProvider(
+        _FakeOpenAIErrors, None, "gpt-6-luna").build_request([], [], False)
+    assert request["reasoning_effort"] == "none"
+
+
+def test_openai_other_models_keep_default_reasoning_effort():
+    request = op.OpenAIProvider(
+        _FakeOpenAIErrors, None, "gpt-5.4").build_request([], [], False)
+    assert "reasoning_effort" not in request
+
+
 def test_openai_parse_args_bad_json():
     assert op._parse_args("{bad") == {}
     assert op._parse_args("") == {}
